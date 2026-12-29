@@ -14,6 +14,11 @@ import {
   PINNED_OLLAMA_MODELS,
   validateRevisionArg,
 } from "./model-audit.ts";
+import {
+  checkLlamaVersionForModel,
+  detectLlamaServerVersion,
+  MIN_LLAMA_BUILD_QWEN4,
+} from "./server.ts";
 
 export interface SetupOptions {
   backend: BackendKind;
@@ -303,10 +308,21 @@ export function planSetupActions(opts: SetupOptions): {
   if (opts.backend === "llama") {
     const targetModel = opts.modelOverride ?? profile.llamaModel;
     const targetRevision = explicitRev ?? getPinnedHfRevision(targetModel);
-    steps.push({
-      label: "Install or upgrade llama.cpp via Homebrew",
-      command: "brew install llama.cpp",
-    });
+    const llamaFound = findCommand("llama-server");
+    const llamaVer = llamaFound ? detectLlamaServerVersion(llamaFound) : null;
+    const verCheck = llamaFound ? checkLlamaVersionForModel(targetModel, llamaVer) : { ok: true };
+    if (llamaFound && !verCheck.ok) {
+      steps.push({
+        label: "Upgrade outdated llama.cpp via Homebrew",
+        command: "brew update && brew upgrade llama.cpp",
+        note: `Detected build ${llamaVer?.build ?? "unknown"}; Qwen4 requires build >= ${MIN_LLAMA_BUILD_QWEN4}.`,
+      });
+    } else {
+      steps.push({
+        label: "Install or upgrade llama.cpp via Homebrew",
+        command: "brew install llama.cpp",
+      });
+    }
     if (!opts.skipAudit) {
       steps.push({
         label: "Pre-download model security audit",
@@ -535,7 +551,8 @@ export async function runSetup(opts: SetupOptions): Promise<number> {
     });
     writeJsonWithBackup(modelSettingsPath, mergedModels);
   } else if (opts.backend === "llama") {
-    if (!findCommand("llama-server")) {
+    const llamaFound = findCommand("llama-server");
+    if (!llamaFound) {
       if (!findCommand("brew")) {
         process.stderr.write(`${ansi.red("Homebrew not found and llama-server is missing.")}\n`);
         return 1;
@@ -543,6 +560,34 @@ export async function runSetup(opts: SetupOptions): Promise<number> {
       if (!runCommand("brew", ["install", "llama.cpp"])) {
         process.stderr.write(`${ansi.red("Failed to install llama.cpp.")}\n`);
         return 1;
+      }
+    } else {
+      const verCheck = checkLlamaVersionForModel(plan.targetModel, detectLlamaServerVersion(llamaFound));
+      if (!verCheck.ok) {
+        process.stdout.write(
+          `${ansi.yellow("Warning:")} ${verCheck.reason ?? "Installed llama-server is too old."}\n`,
+        );
+        if (!findCommand("brew")) {
+          process.stderr.write(
+            `${ansi.red("Homebrew not found. Upgrade llama.cpp manually to build >= ")}${MIN_LLAMA_BUILD_QWEN4}.\n`,
+          );
+          return 1;
+        }
+        process.stdout.write(`${ansi.dim("Running: brew update && brew upgrade llama.cpp")}\n`);
+        if (!runCommand("brew", ["update"]) || !runCommand("brew", ["upgrade", "llama.cpp"])) {
+          process.stderr.write(
+            `${ansi.red("Failed to upgrade llama.cpp. Run: brew update && brew upgrade llama.cpp")}\n`,
+          );
+          return 1;
+        }
+        const postVer = detectLlamaServerVersion();
+        const postCheck = checkLlamaVersionForModel(plan.targetModel, postVer);
+        if (!postCheck.ok) {
+          process.stderr.write(
+            `${ansi.red(postCheck.reason ?? "llama-server is still too old after upgrade.")} Try: ${ansi.cyan("brew update && brew upgrade llama.cpp")} (or ${ansi.cyan("brew reinstall --HEAD llama.cpp")}).\n`,
+          );
+          return 1;
+        }
       }
     }
   }

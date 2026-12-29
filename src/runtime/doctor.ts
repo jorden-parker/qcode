@@ -6,6 +6,7 @@ import { computeSafeWiredLimitMb, detectHardware, selectProfile } from "../hardw
 import { LocalLlmClient } from "../llm/client.ts";
 import type { QCodeConfig } from "../types.ts";
 import { ansi, renderTable } from "../ui/ansi.ts";
+import { checkLlamaVersionForModel, detectLlamaServerVersion } from "./server.ts";
 import { findCommand } from "./setup.ts";
 
 interface CheckRow {
@@ -49,6 +50,24 @@ export async function runDoctor(
 
   for (const tool of ["omlx", "splash", "llama-server", "lms", "ollama"]) {
     const found = findCommand(tool);
+    if (tool === "llama-server" && found) {
+      const llamaVer = detectLlamaServerVersion(found);
+      const verLabel = llamaVer
+        ? [llamaVer.semver ? `v${llamaVer.semver}` : null, llamaVer.build !== null ? `build ${llamaVer.build}` : null]
+            .filter(Boolean)
+            .join(", ")
+        : "";
+      const verCheck =
+        config.backend === "llama" ? checkLlamaVersionForModel(config.model, llamaVer) : { ok: true };
+      rows.push({
+        area: `Engine: ${tool}`,
+        status: verCheck.ok ? "OK" : "FAIL",
+        detail: verCheck.ok
+          ? `${found}${verLabel ? ` (${verLabel})` : ""}`
+          : `${found}${verLabel ? ` (${verLabel})` : ""} — ${verCheck.reason ?? "outdated"} (run: ${verCheck.fixCommand ?? "brew update && brew upgrade llama.cpp"})`,
+      });
+      continue;
+    }
     rows.push({
       area: `Engine: ${tool}`,
       status: found ? "OK" : tool === config.backend || (tool === "llama-server" && config.backend === "llama") ? "FAIL" : "WARN",

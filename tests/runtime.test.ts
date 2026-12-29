@@ -7,7 +7,14 @@ import { loadConfig, saveConfig } from "../src/config.ts";
 import { computeSafeWiredLimitMb, HARDWARE_PROFILES, selectProfile } from "../src/hardware.ts";
 import { buildClaudeBridgeEnv } from "../src/runtime/claude-bridge.ts";
 import { runInstall, runUninstall } from "../src/runtime/install.ts";
-import { buildLlamaServerArgs, buildOmlxServeCommand, runServe, runStop } from "../src/runtime/server.ts";
+import {
+  buildLlamaServerArgs,
+  buildOmlxServeCommand,
+  checkLlamaVersionForModel,
+  parseLlamaServerVersion,
+  runServe,
+  runStop,
+} from "../src/runtime/server.ts";
 import {
   mergeOmlxModelSettings,
   mergeOmlxSettings,
@@ -306,6 +313,57 @@ describe("sensible default wirings", () => {
         showFullThinking: false,
       },
       { env: { ...process.env, QCODE_DATA_HOME: dir } },
+    );
+    expect(code).toBe(1);
+  });
+
+  test("parseLlamaServerVersion and checkLlamaVersionForModel enforce Qwen4 minimum build", () => {
+    const modern = parseLlamaServerVersion("version: 1.1.1 (build 12977, commit 1579b0254)\nbuilt with AppleClang");
+    expect(modern.semver).toBe("1.1.1");
+    expect(modern.build).toBe(12977);
+    expect(checkLlamaVersionForModel("ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M", modern).ok).toBe(true);
+
+    const legacy = parseLlamaServerVersion("version: 8512 (abcdef123)");
+    expect(legacy.semver).toBeNull();
+    expect(legacy.build).toBe(8512);
+    const blocked = checkLlamaVersionForModel("ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M", legacy);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.fixCommand).toBe("brew update && brew upgrade llama.cpp");
+
+    expect(checkLlamaVersionForModel("ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M", { raw: "", semver: null, build: 12973 }).ok).toBe(false);
+    expect(checkLlamaVersionForModel("ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M", { raw: "", semver: null, build: 12974 }).ok).toBe(true);
+    expect(checkLlamaVersionForModel("unsloth/Qwen3.5-9B-GGUF:Q4_K_M", legacy).ok).toBe(true);
+  });
+
+  test("runServe refuses to launch outdated llama-server for Qwen4", async () => {
+    const dir = makeTempDir("qcode-serve-old-");
+    const code = await runServe(
+      {
+        backend: "llama",
+        baseUrl: "http://127.0.0.1:8080",
+        apiKey: "llama",
+        model: "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+        profile: "m4-48gb",
+        profileOverride: "m4-48gb",
+        contextWindow: 131072,
+        maxOutputTokens: 16384,
+        effort: "auto",
+        mode: "default",
+        antiLoop: false,
+        allowRemote: false,
+        allowSecrets: false,
+        keepEnv: false,
+        trustRepo: false,
+        persistSession: true,
+        xmlToolCalls: false,
+        maxTurnsPerPrompt: 30,
+        showFullThinking: false,
+      },
+      {
+        llamaVersion: { raw: "version: 8512 (abcdef123)", semver: null, build: 8512 },
+        skipAudit: true,
+        env: { ...process.env, QCODE_DATA_HOME: dir },
+      },
     );
     expect(code).toBe(1);
   });

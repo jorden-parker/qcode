@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +8,70 @@ import { LocalLlmClient } from "../llm/client.ts";
 import type { QCodeConfig } from "../types.ts";
 import { ansi } from "../ui/ansi.ts";
 import { auditLocalModelDir, auditModelForBackend, formatModelAuditReport } from "./model-audit.ts";
+
+export const MIN_LLAMA_BUILD_QWEN4 = 12974;
+
+export interface LlamaServerVersion {
+  raw: string;
+  build: number | null;
+  semver: string | null;
+}
+
+export function isQwen4Model(model: string): boolean {
+  return /qwen4/i.test(model);
+}
+
+export function parseLlamaServerVersion(output: string): LlamaServerVersion {
+  const raw =
+    output
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean) ?? "";
+  const modernMatch = raw.match(/version:\s*([0-9]+\.[0-9]+\.[0-9]+)\s*\(build\s*(\d+)/i);
+  if (modernMatch) {
+    return {
+      raw,
+      semver: modernMatch[1] ?? null,
+      build: Number.parseInt(modernMatch[2] ?? "", 10),
+    };
+  }
+  const legacyMatch = raw.match(/version:\s*(\d+)\b/i);
+  if (legacyMatch) {
+    return {
+      raw,
+      semver: null,
+      build: Number.parseInt(legacyMatch[1] ?? "", 10),
+    };
+  }
+  return { raw, semver: null, build: null };
+}
+
+export function detectLlamaServerVersion(cmd = "llama-server"): LlamaServerVersion | null {
+  const res = spawnSync(cmd, ["--version"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 5000,
+  });
+  if (res.error) return null;
+  const combined = `${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
+  if (!combined) return null;
+  return parseLlamaServerVersion(combined);
+}
+
+export function checkLlamaVersionForModel(
+  model: string,
+  version: LlamaServerVersion | null,
+): { ok: boolean; reason?: string; fixCommand?: string } {
+  if (!isQwen4Model(model)) return { ok: true };
+  if (version && version.build !== null && version.build < MIN_LLAMA_BUILD_QWEN4) {
+    return {
+      ok: false,
+      reason: `Installed llama-server (build ${version.build}${version.semver ? `, v${version.semver}` : ""}) is too old for Qwen4 (requires build >= ${MIN_LLAMA_BUILD_QWEN4}; older builds fail with "unknown pre-tokenizer type: 'qwen4'").`,
+      fixCommand: "brew update && brew upgrade llama.cpp",
+    };
+  }
+  return { ok: true };
+}
 
 export interface LlamaArgsOptions {
   model: string;
@@ -132,6 +196,7 @@ export async function runServe(
     skipAudit?: boolean;
     revision?: string;
     allowModelCode?: boolean;
+    llamaVersion?: LlamaServerVersion | null;
     env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<number> {
@@ -152,6 +217,16 @@ export async function runServe(
     args = spec.args;
     childEnv = spec.env;
   } else if (config.backend === "llama") {
+    const llamaVer = opts.llamaVersion !== undefined ? opts.llamaVersion : detectLlamaServerVersion();
+    const verCheck = checkLlamaVersionForModel(config.model, llamaVer);
+    if (!verCheck.ok) {
+      process.stderr.write(`${ansi.red(verCheck.reason ?? "Installed llama-server is too old for this model.")}\n`);
+      if (verCheck.fixCommand) {
+        process.stderr.write(`Fix: ${ansi.cyan(verCheck.fixCommand)}\n`);
+      }
+      return 1;
+    }
+
     if (!opts.skipAudit) {
       if (fs.existsSync(config.model)) {
         const localReport = auditLocalModelDir(config.model, {
