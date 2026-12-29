@@ -1,18 +1,13 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInteractiveRepl, runPrintMode } from "./agent/repl.ts";
-import {
-  isBackendKind,
-  isEffortMode,
-  isPermissionMode,
-  loadConfig,
-  type ConfigOverrides,
-} from "./config.ts";
-import { isValidProfileId } from "./hardware.ts";
+import { defaultModelForBackend, isBackendKind, isEffortMode, isPermissionMode, loadConfig, type ConfigOverrides } from "./config.ts";
+import { isValidProfileId, selectProfile } from "./hardware.ts";
 import { runBench } from "./runtime/bench.ts";
 import { runClaudeBridge } from "./runtime/claude-bridge.ts";
 import { runDoctor } from "./runtime/doctor.ts";
 import { runInstall, runUninstall } from "./runtime/install.ts";
+import { auditModelForBackend, formatModelAuditReport } from "./runtime/model-audit.ts";
 import { runLogs, runServe, runStop } from "./runtime/server.ts";
 import { runSetup } from "./runtime/setup.ts";
 import { runTune } from "./runtime/tune.ts";
@@ -22,6 +17,7 @@ const VERSION = "0.1.0";
 
 const SUBCOMMANDS = new Set([
   "setup",
+  "audit-model",
   "serve",
   "stop",
   "logs",
@@ -40,6 +36,7 @@ ${ansi.bold("Usage:")}
   qcode [options] [prompt]         Start interactive REPL (or run initial prompt)
   qcode -p "prompt"                Run a single prompt non-interactively
   qcode setup [options]            Provision oMLX (+ Splash/DFlash2), llama.cpp, LM Studio, or Ollama
+  qcode audit-model [model]        Audit model manifest, revision, files, .py hashes, and chat template
   qcode serve [--daemon]           Start the local inference server with tuned flags
   qcode stop                       Stop the background server
   qcode logs                       Tail background server logs
@@ -73,6 +70,9 @@ ${ansi.bold("Core Options:")}
 
 ${ansi.bold("Setup / Serve / Tune Options:")}
   --dry-run            Preview setup actions without modifying the machine
+  --revision <sha>     Pin or audit a specific Hugging Face commit SHA/revision
+  --skip-audit         Skip pre-download model security audit during setup (unsafe)
+  --allow-model-code   Allow unverified repo .py files or auto_map entries during audit/setup
   --no-splash          Configure oMLX in-process MTP instead of Splash + DFlash2
   --no-draft           Skip DFlash2 draft model
   --no-spec            Disable speculative decoding in llama-server
@@ -96,6 +96,9 @@ interface ParsedCli {
   printPrompt?: string;
   resumeId?: string;
   dryRun: boolean;
+  revision?: string;
+  skipAudit: boolean;
+  allowModelCode: boolean;
   noSplash: boolean;
   noDraft: boolean;
   noSpec: boolean;
@@ -117,6 +120,8 @@ function parseArgs(argv: string[]): ParsedCli {
     passthrough: [],
     overrides: {},
     dryRun: false,
+    skipAudit: false,
+    allowModelCode: false,
     noSplash: false,
     noDraft: false,
     noSpec: false,
@@ -245,6 +250,15 @@ function parseArgs(argv: string[]): ParsedCli {
       case "--dry-run":
         out.dryRun = true;
         break;
+      case "--revision":
+        out.revision = next();
+        break;
+      case "--skip-audit":
+        out.skipAudit = true;
+        break;
+      case "--allow-model-code":
+        out.allowModelCode = true;
+        break;
       case "--no-splash":
         out.noSplash = true;
         break;
@@ -336,12 +350,47 @@ async function main(): Promise<number> {
         backend: parsed.overrides.backend ?? config.backend,
         profileOverride: parsed.overrides.profile ?? config.profileOverride,
         modelOverride: parsed.overrides.model,
+        revision: parsed.revision,
+        skipAudit: parsed.skipAudit,
+        allowModelCode: parsed.allowModelCode,
         noSplash: parsed.noSplash,
         noDraft: parsed.noDraft,
         trustRemoteCode: parsed.trustRemoteCode,
         dryRun: parsed.dryRun,
         skipDownload: parsed.skipDownload,
       });
+    case "audit-model": {
+      const targetBackend = parsed.overrides.backend ?? config.backend;
+      const profile = selectProfile(0, config.profile);
+      const explicitTarget = parsed.positionals[0] ?? parsed.overrides.model;
+      const targetModel =
+        explicitTarget ??
+        (parsed.overrides.backend ? defaultModelForBackend(targetBackend, profile.id) : config.model);
+      const allowModelCode = Boolean(parsed.allowModelCode || parsed.trustRemoteCode);
+
+      const targetReport = await auditModelForBackend(targetBackend, targetModel, {
+        revision: parsed.revision,
+        allowModelCode,
+      });
+      process.stdout.write(`${formatModelAuditReport(targetReport)}\n`);
+      let ok = targetReport.ok;
+
+      if (
+        targetBackend === "omlx" &&
+        !explicitTarget &&
+        !parsed.noSplash &&
+        !parsed.noDraft &&
+        profile.omlxDraftModel
+      ) {
+        const draftReport = await auditModelForBackend("omlx", profile.omlxDraftModel, {
+          allowModelCode,
+        });
+        process.stdout.write(`${formatModelAuditReport(draftReport)}\n`);
+        ok = ok && draftReport.ok;
+      }
+
+      return ok ? 0 : 1;
+    }
     case "serve":
       return await runServe(config, {
         daemon: parsed.daemon,

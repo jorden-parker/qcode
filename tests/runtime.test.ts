@@ -11,6 +11,7 @@ import {
   mergeOmlxModelSettings,
   mergeOmlxSettings,
   planSetupActions,
+  runSetup,
 } from "../src/runtime/setup.ts";
 import type { QCodeConfig } from "../src/types.ts";
 
@@ -195,7 +196,7 @@ describe("buildClaudeBridgeEnv", () => {
 });
 
 describe("planSetupActions and install/uninstall", () => {
-  test("dry-run setup plans oMLX + Splash + DFlash2 on m4-48gb", () => {
+  test("dry-run setup plans oMLX + Splash + DFlash2 with pre-download audit and pinned revisions", () => {
     const fakeHome = makeTempDir("qcode-home-");
     const plan = planSetupActions({
       backend: "omlx",
@@ -205,8 +206,31 @@ describe("planSetupActions and install/uninstall", () => {
     });
     expect(plan.profile.id).toBe("m4-48gb");
     expect(plan.useSplash).toBe(true);
+    expect(plan.targetRevision).toBe("8f55c0174eea7d6ee46ccaefdc1b59b219800209");
+    expect(plan.draftRevision).toBe("162f0a55c9d0649a91eaf7d4514df15f6c5c95c8");
     expect(plan.steps.some((s) => s.label.includes("Splash"))).toBe(true);
+    expect(plan.steps.some((s) => s.label.includes("Pre-download model security audit"))).toBe(true);
+    expect(plan.steps.some((s) => (s.command ?? "").includes(`--revision ${plan.targetRevision}`))).toBe(true);
+    expect(plan.steps.some((s) => (s.command ?? "").includes(`--revision ${plan.draftRevision}`))).toBe(true);
     expect(plan.steps.some((s) => (s.note ?? "").includes("qwen4_ple_ssd_offload=true"))).toBe(true);
+  });
+
+  test("runSetup aborts without saving config when a local model fails security audit", async () => {
+    const fakeHome = makeTempDir("qcode-setup-home-");
+    const cfgHome = makeTempDir("qcode-setup-cfg-");
+    const badModelDir = makeTempDir("qcode-bad-model-");
+    fs.writeFileSync(path.join(badModelDir, "evil.pkl"), "bad");
+
+    const code = await runSetup({
+      backend: "omlx",
+      profileOverride: "m4-48gb",
+      modelOverride: badModelDir,
+      noSplash: true,
+      skipDownload: true,
+      env: { HOME: fakeHome, QCODE_HOME: cfgHome },
+    });
+    expect(code).toBe(1);
+    expect(fs.existsSync(path.join(cfgHome, "config.json"))).toBe(false);
   });
 
   test("install and uninstall manage symlinks cleanly inside temp HOME", () => {

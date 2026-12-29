@@ -4,6 +4,7 @@ _qcode() {
   local -a subcommands
   subcommands=(
     'setup:Provision local backend and Qwen4 configuration'
+    'audit-model:Audit model manifest, revision, files, and templates before downloading'
     'serve:Start the configured local inference server'
     'stop:Stop the background local inference server'
     'logs:Tail the background server log'
@@ -41,6 +42,9 @@ _qcode() {
     '--resume[Resume a saved session id]:session:' \
     '--max-turns[Maximum agent turns per prompt]:turns:' \
     '--dry-run[Preview actions without writing or installing]' \
+    '--revision[Pin or audit a specific Hugging Face commit SHA/revision]:sha:' \
+    '--skip-audit[Skip pre-download model security audit during setup]' \
+    '--allow-model-code[Allow unverified repo .py files or auto_map entries during audit/setup]' \
     '--no-splash[Use oMLX in-process MTP instead of Splash + DFlash2]' \
     '--no-draft[Disable draft model download/speculative decoding]' \
     '--no-spec[Disable speculative decoding in llama-server]' \

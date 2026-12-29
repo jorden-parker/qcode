@@ -6,11 +6,22 @@ import { DEFAULT_BACKEND_URLS, ensurePrivateDir, saveConfig, writePrivateFile } 
 import { detectHardware, selectProfile } from "../hardware.ts";
 import type { BackendKind, HardwareProfile, ProfileId } from "../types.ts";
 import { ansi } from "../ui/ansi.ts";
+import {
+  auditLocalModelDir,
+  auditModelForBackend,
+  formatModelAuditReport,
+  getPinnedHfRevision,
+  PINNED_OLLAMA_MODELS,
+  validateRevisionArg,
+} from "./model-audit.ts";
 
 export interface SetupOptions {
   backend: BackendKind;
   profileOverride: ProfileId | "auto";
   modelOverride?: string;
+  revision?: string;
+  skipAudit?: boolean;
+  allowModelCode?: boolean;
   noSplash?: boolean;
   noDraft?: boolean;
   trustRemoteCode?: boolean;
@@ -191,7 +202,9 @@ function pickHfDownloader(): string[] {
 export function planSetupActions(opts: SetupOptions): {
   profile: HardwareProfile;
   targetModel: string;
+  targetRevision?: string;
   draftModel: string;
+  draftRevision?: string;
   steps: SetupPlanStep[];
   useSplash: boolean;
 } {
@@ -200,6 +213,7 @@ export function planSetupActions(opts: SetupOptions): {
   const hw = detectHardware();
   const profile = selectProfile(hw.totalMemGb, opts.profileOverride);
   const useSplash = opts.backend === "omlx" && !opts.noSplash && !opts.noDraft && Boolean(profile.omlxDraftModel);
+  const explicitRev = opts.revision ? validateRevisionArg(opts.revision) : undefined;
   const steps: SetupPlanStep[] = [];
 
   if (opts.backend === "omlx") {
@@ -207,7 +221,9 @@ export function planSetupActions(opts: SetupOptions): {
     const modelDir = path.join(omlxDir, "models");
     const draftDir = path.join(omlxDir, "drafts");
     const targetModel = opts.modelOverride ?? (useSplash ? profile.omlxModel : profile.omlxMtpModel);
+    const targetRevision = explicitRev ?? getPinnedHfRevision(targetModel);
     const draftModel = useSplash ? profile.omlxDraftModel : "";
+    const draftRevision = draftModel ? getPinnedHfRevision(draftModel) : undefined;
     const modelLocal = opts.modelOverride && fs.existsSync(opts.modelOverride)
       ? opts.modelOverride
       : findExistingLocalModel(targetModel, env);
@@ -225,6 +241,13 @@ export function planSetupActions(opts: SetupOptions): {
       });
     }
 
+    if (!opts.skipAudit) {
+      steps.push({
+        label: "Pre-download model security audit",
+        note: `Checks manifest, file extensions, HF scan status, .py SHA-256, auto_map, and chat template${targetRevision ? ` (pinned rev ${targetRevision.slice(0, 12)})` : ""}`,
+      });
+    }
+
     if (!opts.skipDownload) {
       if (modelLocal) {
         steps.push({
@@ -233,9 +256,10 @@ export function planSetupActions(opts: SetupOptions): {
         });
       } else {
         const dest = path.join(modelDir, targetModel.split("/").pop() ?? "qwen4");
+        const revFlag = targetRevision ? ` --revision ${targetRevision}` : "";
         steps.push({
-          label: `Download ${targetModel}`,
-          command: `${downloader} download ${targetModel} --local-dir ${dest}`,
+          label: `Download ${targetModel}${targetRevision ? ` @ ${targetRevision.slice(0, 12)}` : ""}`,
+          command: `${downloader} download ${targetModel}${revFlag} --local-dir ${dest}`,
         });
       }
 
@@ -245,9 +269,10 @@ export function planSetupActions(opts: SetupOptions): {
           steps.push({ label: "Reuse existing DFlash2 draft model", note: existingDraft });
         } else {
           const dest = path.join(draftDir, draftModel.split("/").pop() ?? "dflash2");
+          const revFlag = draftRevision ? ` --revision ${draftRevision}` : "";
           steps.push({
-            label: `Download DFlash2 draft model ${draftModel}`,
-            command: `${downloader} download ${draftModel} --local-dir ${dest}`,
+            label: `Download DFlash2 draft model ${draftModel}${draftRevision ? ` @ ${draftRevision.slice(0, 12)}` : ""}`,
+            command: `${downloader} download ${draftModel}${revFlag} --local-dir ${dest}`,
           });
         }
       }
@@ -272,30 +297,43 @@ export function planSetupActions(opts: SetupOptions): {
       note: `backend=omlx, model=${targetModel}, context=${profile.contextWindow}`,
     });
 
-    return { profile, targetModel, draftModel, steps, useSplash };
+    return { profile, targetModel, targetRevision, draftModel, draftRevision, steps, useSplash };
   }
 
   if (opts.backend === "llama") {
     const targetModel = opts.modelOverride ?? profile.llamaModel;
+    const targetRevision = explicitRev ?? getPinnedHfRevision(targetModel);
     steps.push({
       label: "Install or upgrade llama.cpp via Homebrew",
       command: "brew install llama.cpp",
     });
+    if (!opts.skipAudit) {
+      steps.push({
+        label: "Pre-download model security audit",
+        note: `Verifies GGUF quant, file types, HF scan status, and chat template${targetRevision ? ` (audited rev ${targetRevision.slice(0, 12)})` : ""}`,
+      });
+    }
     if (!opts.skipDownload) {
       steps.push({
         label: "Model downloads automatically on first `qcode serve`",
-        note: `${targetModel} (alt: ${profile.llamaAltModel})`,
+        note: `${targetModel}${targetRevision ? ` (audited rev ${targetRevision.slice(0, 12)})` : ""} (alt: ${profile.llamaAltModel})`,
       });
     }
     steps.push({
       label: "Save qcode config (~/.config/qcode/config.json)",
       note: `backend=llama, model=${targetModel}, context=${profile.contextWindow}, lazy-mode=${profile.pleSsdOffload ? "on" : "auto"}, spec=draft-mtp`,
     });
-    return { profile, targetModel, draftModel: "", steps, useSplash: false };
+    return { profile, targetModel, targetRevision, draftModel: "", steps, useSplash: false };
   }
 
   if (opts.backend === "lmstudio") {
     const targetModel = opts.modelOverride ?? profile.lmstudioModel;
+    if (!opts.skipAudit) {
+      steps.push({
+        label: "Pre-download model security audit",
+        note: `Audits mapped upstream lmstudio-community Hugging Face repo for ${targetModel}`,
+      });
+    }
     steps.push({
       label: "Install LM Studio 0.4.30+ and download model",
       command: `lms get ${targetModel}`,
@@ -309,10 +347,17 @@ export function planSetupActions(opts: SetupOptions): {
       label: "Save qcode config (~/.config/qcode/config.json)",
       note: `backend=lmstudio, model=${targetModel}`,
     });
-    return { profile, targetModel, draftModel: "", steps, useSplash: false };
+    return { profile, targetModel, targetRevision: explicitRev, draftModel: "", steps, useSplash: false };
   }
 
   const targetModel = opts.modelOverride ?? profile.ollamaModel;
+  const pinnedOllama = PINNED_OLLAMA_MODELS[targetModel];
+  if (!opts.skipAudit) {
+    steps.push({
+      label: "Pre-download model security audit",
+      note: `Verifies Ollama manifest schema, layer media types, and digest${pinnedOllama ? ` (audited ${pinnedOllama.modelDigest.slice(0, 19)})` : ""}`,
+    });
+  }
   steps.push({
     label: "Pull model in Ollama",
     command: `ollama pull ${targetModel}`,
@@ -353,6 +398,49 @@ export async function runSetup(opts: SetupOptions): Promise<number> {
 
   process.stdout.write("\n");
 
+  const existingTargetForAudit =
+    opts.backend === "omlx"
+      ? opts.modelOverride && fs.existsSync(opts.modelOverride)
+        ? opts.modelOverride
+        : findExistingLocalModel(plan.targetModel, env)
+      : opts.modelOverride && fs.existsSync(opts.modelOverride)
+        ? opts.modelOverride
+        : null;
+  const existingDraftForAudit =
+    opts.backend === "omlx" && plan.useSplash && plan.draftModel
+      ? findExistingLocalModel(plan.draftModel, env)
+      : null;
+
+  if (!opts.skipAudit) {
+    const allowModelCode = Boolean(opts.allowModelCode || opts.trustRemoteCode);
+    const targetReport = existingTargetForAudit
+      ? auditLocalModelDir(existingTargetForAudit, { backend: opts.backend, allowModelCode })
+      : await auditModelForBackend(opts.backend, plan.targetModel, {
+          revision: opts.revision,
+          allowModelCode,
+        });
+    process.stdout.write(`${formatModelAuditReport(targetReport)}\n`);
+    if (!targetReport.ok) {
+      process.stderr.write(
+        `${ansi.red("Setup aborted: target model failed pre-download security audit (no downloads or config changes made).")}\n`,
+      );
+      return 1;
+    }
+
+    if (opts.backend === "omlx" && plan.useSplash && plan.draftModel) {
+      const draftReport = existingDraftForAudit
+        ? auditLocalModelDir(existingDraftForAudit, { backend: opts.backend, allowModelCode })
+        : await auditModelForBackend(opts.backend, plan.draftModel, { allowModelCode });
+      process.stdout.write(`${formatModelAuditReport(draftReport)}\n`);
+      if (!draftReport.ok) {
+        process.stderr.write(
+          `${ansi.red("Setup aborted: draft model failed pre-download security audit (no downloads or config changes made).")}\n`,
+        );
+        return 1;
+      }
+    }
+  }
+
   if (opts.backend === "omlx") {
     if (!findCommand("omlx")) {
       if (!findCommand("brew")) {
@@ -392,16 +480,16 @@ export async function runSetup(opts: SetupOptions): Promise<number> {
     const downloader = pickHfDownloader();
 
     if (!opts.skipDownload) {
-      const existingTarget =
-        opts.modelOverride && fs.existsSync(opts.modelOverride)
-          ? opts.modelOverride
-          : findExistingLocalModel(plan.targetModel, env);
+      const existingTarget = existingTargetForAudit;
       if (!existingTarget) {
         const repoArg = validateModelDownloadArg(plan.targetModel);
         const dest = path.join(modelDir, safeModelDirName(repoArg, "qwen4"));
-        const res = spawnSync(downloader[0]!, [...downloader.slice(1), "download", repoArg, "--local-dir", dest], {
-          stdio: "inherit",
-        });
+        const revArgs = plan.targetRevision ? ["--revision", validateRevisionArg(plan.targetRevision)] : [];
+        const res = spawnSync(
+          downloader[0]!,
+          [...downloader.slice(1), "download", repoArg, ...revArgs, "--local-dir", dest],
+          { stdio: "inherit" },
+        );
         if (res.status !== 0) {
           process.stderr.write(`${ansi.red(`Model download failed for ${plan.targetModel}.`)}\n`);
           return 1;
@@ -410,13 +498,16 @@ export async function runSetup(opts: SetupOptions): Promise<number> {
 
       if (plan.useSplash && plan.draftModel) {
         ensurePrivateDir(draftDir);
-        const existingDraft = findExistingLocalModel(plan.draftModel, env);
+        const existingDraft = existingDraftForAudit;
         const draftArg = validateModelDownloadArg(plan.draftModel);
         const dest = existingDraft ?? path.join(draftDir, safeModelDirName(draftArg, "dflash2"));
         if (!existingDraft) {
-          const res = spawnSync(downloader[0]!, [...downloader.slice(1), "download", draftArg, "--local-dir", dest], {
-            stdio: "inherit",
-          });
+          const draftRevArgs = plan.draftRevision ? ["--revision", validateRevisionArg(plan.draftRevision)] : [];
+          const res = spawnSync(
+            downloader[0]!,
+            [...downloader.slice(1), "download", draftArg, ...draftRevArgs, "--local-dir", dest],
+            { stdio: "inherit" },
+          );
           if (res.status === 0) draftLocalPath = dest;
         } else {
           draftLocalPath = existingDraft;

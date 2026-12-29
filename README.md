@@ -146,6 +146,15 @@ qcode claude
 - **Secret protection:** `.env` (except `.env.example`/`.sample`/`.template`/`.dist`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.tfvars`, `*.tfstate*`, SSH keys, `.npmrc`, `.netrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.aws/*`, `.kube/config`, `.docker/config.json`, `credentials.json`, and `*service-account*.json` are blocked case-insensitively across `read_file`, `edit_file`, `multi_edit`, `write_file`, `glob`, `grep` (including explicit file targets), `git_inspect`, `/diff`, and `repo_map` unless `--allow-secrets` is passed.
 - **Safe bash, git, and approval defaults:** `bash` and `/verify` invoke `/bin/zsh -fc` (no login rc files) with a minimal allowlisted environment unless `--keep-env` is passed, bounded stream capture, and process-group termination on timeout/abort. All `git` subprocesses run with `-c core.fsmonitor=false -c core.pager=cat -c diff.external= -c core.sshCommand=false` and sanitized env. Empty Enter denies tool approvals, `[a]lways` is disabled for `bash` and medium/high-risk commands, previews validate paths and strip terminal escape sequences, and `trust_remote_code` defaults to `false` in oMLX setup.
 - **Private local storage & untrusted repos:** Config, session JSONL, history, logs, and cache files are created with `0700` directories and `0600` files. Use `--no-persist` (or `QCODE_NO_PERSIST=1`) for ephemeral sessions. Repo instructions, repo slash commands, and unprompted `/verify` require `--trust-repo` or `/trust on`. Legacy XML `<tool_call>` fallback parsing is opt-in via `--xml-tool-calls`.
+`qcode setup` automatically audits the target (and draft) model before downloading or modifying config, pins built-in Hugging Face repos to commit SHAs audited on 2026-12-29, and verifies `llama-server` GGUF defaults against `ggml-org/Qwen4-35B-A3B-GGUF` (with `unsloth/Qwen4-35B-A3B-GGUF` as fallback/alt and `lmstudio-community/Qwen3.5-9B-GGUF` as the `m-16gb` alt). Run the read-only audit anytime:
+
+```sh
+qcode audit-model --backend llama
+qcode audit-model --backend omlx
+qcode audit-model --backend ollama
+qcode audit-model --backend lmstudio
+```
+
 - **Zero runtime dependencies:** Uses only Node/Bun built-ins and native `fetch`.
 
 ## Configuration & Environment
