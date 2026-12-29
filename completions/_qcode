@@ -1,0 +1,59 @@
+#compdef qcode
+
+_qcode() {
+  local -a subcommands
+  subcommands=(
+    'setup:Provision local backend and Qwen4 configuration'
+    'serve:Start the configured local inference server'
+    'stop:Stop the background local inference server'
+    'logs:Tail the background server log'
+    'doctor:Check hardware, memory limit, engines, and backend health'
+    'bench:Benchmark cold/warm TTFT, cache hits, reasoning, and tool calling'
+    'tune:Inspect or adjust macOS Metal wired memory limit'
+    'claude:Launch Claude Code isolated against the local backend'
+    'install:Symlink qcode into ~/.local/bin and install zsh completion'
+    'uninstall:Remove qcode symlink and zsh completion'
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe -t commands 'qcode commands' subcommands
+  fi
+
+  _arguments -s \
+    '--backend[Local inference backend]:backend:(omlx llama lmstudio ollama)' \
+    '--model[Model id, repo, or local path]:model:' \
+    '--fast-model[Small fast model for sub-tasks or Claude Haiku alias]:model:' \
+    '--base-url[Override local server URL]:url:' \
+    '--api-key[API key token if backend requires auth]:key:' \
+    '--profile[Hardware profile]:profile:(auto m4-48gb m-16gb m-64gb)' \
+    '--think[Reasoning effort mode]:effort:(auto off low medium high xhigh)' \
+    '--mode[Permission mode]:mode:(default accept-edits plan yolo)' \
+    '--context[Context window size in tokens]:tokens:' \
+    '--anti-loop[Enable anti-loop sampling for lower-bit quants]' \
+    '--allow-remote[Allow non-loopback backend URLs]' \
+    '--allow-secrets[Allow reading secret files such as .env or keys]' \
+    '--keep-env[Pass full shell environment to bash tool]' \
+    '--trust-repo[Load repo instructions/commands and skip /verify prompt]' \
+    '--xml-tool-calls[Enable legacy XML <tool_call> fallback parsing]' \
+    '--no-persist[Do not persist session JSONL or REPL history]' \
+    '(-y --yes)'{-y,--yes}'[Auto-approve tool calls (yolo mode)]' \
+    '(-p --print)'{-p,--print}'[Run a single prompt non-interactively]:prompt:' \
+    '--resume[Resume a saved session id]:session:' \
+    '--max-turns[Maximum agent turns per prompt]:turns:' \
+    '--dry-run[Preview actions without writing or installing]' \
+    '--no-splash[Use oMLX in-process MTP instead of Splash + DFlash2]' \
+    '--no-draft[Disable draft model download/speculative decoding]' \
+    '--no-spec[Disable speculative decoding in llama-server]' \
+    '--trust-remote-code[Enable trust_remote_code in oMLX model_settings.json]' \
+    '--skip-download[Update configs without downloading models]' \
+    '--daemon[Run serve in background with PID file]' \
+    '--port[Server port override]:port:' \
+    '--apply[Apply recommended wired memory limit via sudo]' \
+    '--reset[Reset wired memory limit to macOS default via sudo]' \
+    '--mem-gb[Override RAM size in GB for tune calculation]:gb:' \
+    '--prefix[Install prefix directory]:dir:_files -/' \
+    '(-h --help)'{-h,--help}'[Show help]' \
+    '(-v --version)'{-v,--version}'[Show version]'
+}
+
+_qcode "$@"

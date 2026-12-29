@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+resolve_path() {
+  target="$1"
+  while [ -L "$target" ]; do
+    dir="$(cd -P "$(dirname "$target")" && pwd)"
+    link="$(readlink "$target")"
+    case "$link" in
+      /*) target="$link" ;;
+      *) target="$dir/$link" ;;
+    esac
+  done
+  dir="$(cd -P "$(dirname "$target")" && pwd)"
+  printf '%s/%s\n' "$dir" "$(basename "$target")"
+}
+
+SCRIPT_PATH="$(resolve_path "$0")"
+ROOT_DIR="$(cd -P "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+
+if command -v bun >/dev/null 2>&1; then
+  exec bun run "$ROOT_DIR/src/cli.ts" "$@"
+elif command -v node >/dev/null 2>&1 && [ -f "$ROOT_DIR/dist/cli.js" ]; then
+  exec node "$ROOT_DIR/dist/cli.js" "$@"
+else
+  printf 'qcode: requires Bun (https://bun.sh) or Node.js 20+ with dist/cli.js built (run: bun run build)\n' >&2
+  exit 1
+fi

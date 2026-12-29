@@ -1,0 +1,20 @@
+{
+  "name": "qcode",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Fast, intelligent local coding agent and Apple Silicon runtime manager tuned for Qwen4-35B-A3B on M4 Pro 48 GB",
+  "bin": {
+    "qcode": "./bin/qcode"
+  },
+  "scripts": {
+    "dev": "bun run src/cli.ts",
+    "build": "bun build src/cli.ts --outdir dist --target node --format esm",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
