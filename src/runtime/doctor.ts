@@ -75,6 +75,24 @@ export async function runDoctor(
       : `${config.baseUrl} unreachable (${health.error ?? "offline"})`,
   });
 
+  const omlxSettings = path.join(home, ".omlx", "settings.json");
+  if (fs.existsSync(omlxSettings)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(omlxSettings, "utf8")) as { host?: unknown };
+      const host = typeof parsed.host === "string" ? parsed.host.trim().toLowerCase() : "";
+      const isLoopback = !host || host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+      rows.push({
+        area: "oMLX Host",
+        status: isLoopback ? "OK" : "WARN",
+        detail: isLoopback
+          ? `${host || "127.0.0.1"} (loopback)`
+          : `Non-loopback host "${host}" configured in ${omlxSettings}`,
+      });
+    } catch {
+      rows.push({ area: "oMLX Host", status: "WARN", detail: `Could not parse ${omlxSettings}` });
+    }
+  }
+
   const omlxModelSettings = path.join(home, ".omlx", "model_settings.json");
   if (fs.existsSync(omlxModelSettings)) {
     try {
@@ -84,13 +102,19 @@ export async function runDoctor(
       const entries = Object.entries(parsed.models ?? {});
       if (entries.length > 0) {
         const [key, cfg] = entries[0]!;
+        const trustRemote = Boolean(cfg.trust_remote_code);
         const flags = [
+          `trust_remote_code=${String(trustRemote)}`,
           `ple_ssd_offload=${String(Boolean(cfg.qwen4_ple_ssd_offload))}`,
           `turboquant_kv=${String(Boolean(cfg.turboquant_kv_enabled))}`,
           cfg.external_engine ? `engine=${String(cfg.external_engine)}` : "engine=in-process",
           cfg.dflash_enabled ? "dflash=on" : cfg.mtp_enabled ? "mtp=on" : "spec=off",
         ].join(", ");
-        rows.push({ area: "oMLX Config", status: "OK", detail: `${key}: ${flags}` });
+        rows.push({
+          area: "oMLX Config",
+          status: trustRemote ? "WARN" : "OK",
+          detail: `${key}: ${flags}`,
+        });
       }
     } catch {
       rows.push({ area: "oMLX Config", status: "WARN", detail: `Could not parse ${omlxModelSettings}` });

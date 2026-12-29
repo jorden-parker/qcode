@@ -3,10 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadConfig, saveConfig } from "../src/config.ts";
 import { computeSafeWiredLimitMb, HARDWARE_PROFILES, selectProfile } from "../src/hardware.ts";
 import { buildClaudeBridgeEnv } from "../src/runtime/claude-bridge.ts";
 import { runInstall, runUninstall } from "../src/runtime/install.ts";
-import { buildLlamaServerArgs, buildOmlxServeCommand, runStop } from "../src/runtime/server.ts";
+import { buildLlamaServerArgs, buildOmlxServeCommand, runServe, runStop } from "../src/runtime/server.ts";
 import {
   mergeOmlxModelSettings,
   mergeOmlxSettings,
@@ -247,5 +248,65 @@ describe("planSetupActions and install/uninstall", () => {
     expect(runUninstall({ repoRoot, prefix, env: { HOME: fakeHome } })).toBe(0);
     expect(fs.existsSync(binLink)).toBe(false);
     expect(fs.existsSync(compLink)).toBe(false);
+  });
+});
+
+describe("sensible default wirings", () => {
+  test("loadConfig resets model, contextWindow, and maxOutputTokens when switching profiles", () => {
+    const cfgHome = makeTempDir("qcode-cfg-prof-");
+    const env = { ...process.env, QCODE_HOME: cfgHome };
+    saveConfig(
+      {
+        backend: "llama",
+        profile: "m-16gb",
+        model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M",
+        contextWindow: 32768,
+        maxOutputTokens: 8192,
+      },
+      env,
+    );
+
+    const switched = loadConfig({ profile: "m4-48gb" }, env);
+    expect(switched.profile).toBe("m4-48gb");
+    expect(switched.model).toBe("ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M");
+    expect(switched.contextWindow).toBe(131072);
+    expect(switched.maxOutputTokens).toBe(16384);
+
+    // Without switching profile, persisted values remain respected.
+    const kept = loadConfig({}, env);
+    expect(kept.model).toBe("unsloth/Qwen3.5-9B-GGUF:Q4_K_M");
+    expect(kept.contextWindow).toBe(32768);
+  });
+
+  test("runServe aborts before launching llama-server when local model fails security audit", async () => {
+    const dir = makeTempDir("qcode-serve-bad-");
+    const badFile = path.join(dir, "evil.pkl");
+    fs.writeFileSync(badFile, "pickle");
+
+    const code = await runServe(
+      {
+        backend: "llama",
+        baseUrl: "http://127.0.0.1:8080",
+        apiKey: "llama",
+        model: badFile,
+        profile: "m4-48gb",
+        profileOverride: "m4-48gb",
+        contextWindow: 131072,
+        maxOutputTokens: 16384,
+        effort: "auto",
+        mode: "default",
+        antiLoop: false,
+        allowRemote: false,
+        allowSecrets: false,
+        keepEnv: false,
+        trustRepo: false,
+        persistSession: true,
+        xmlToolCalls: false,
+        maxTurnsPerPrompt: 30,
+        showFullThinking: false,
+      },
+      { env: { ...process.env, QCODE_DATA_HOME: dir } },
+    );
+    expect(code).toBe(1);
   });
 });

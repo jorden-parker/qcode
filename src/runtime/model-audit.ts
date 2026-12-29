@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { BackendKind } from "../types.ts";
+import { defaultModelForBackend } from "../config.ts";
+import type { BackendKind, HardwareProfile } from "../types.ts";
 import { ansi, renderTable, sanitizeTerminalText } from "../ui/ansi.ts";
 
 export interface PinnedHfModel {
@@ -1184,6 +1185,43 @@ function severityBadge(severity: AuditFinding["severity"]): string {
   if (severity === "OK") return ansi.green("OK");
   if (severity === "WARN") return ansi.yellow("WARN");
   return ansi.red("FAIL");
+}
+
+export interface ResolveAuditTargetsOptions {
+  backend: BackendKind;
+  profile: HardwareProfile;
+  configuredModel: string;
+  explicitModel?: string;
+  backendOverridden?: boolean;
+  profileOverridden?: boolean;
+  noSplash?: boolean;
+  noDraft?: boolean;
+}
+
+export function resolveAuditTargets(opts: ResolveAuditTargetsOptions): string[] {
+  if (opts.explicitModel) {
+    return [opts.explicitModel];
+  }
+
+  if (opts.backend === "omlx") {
+    const useSplash = !opts.noSplash && !opts.noDraft && Boolean(opts.profile.omlxDraftModel);
+    if (opts.noSplash || opts.noDraft) {
+      return [opts.profile.omlxMtpModel];
+    }
+    if (opts.backendOverridden || opts.profileOverridden) {
+      return useSplash
+        ? [opts.profile.omlxModel, opts.profile.omlxDraftModel]
+        : [opts.profile.omlxMtpModel];
+    }
+    return useSplash && opts.configuredModel === opts.profile.omlxModel
+      ? [opts.configuredModel, opts.profile.omlxDraftModel]
+      : [opts.configuredModel];
+  }
+
+  if (opts.backendOverridden || opts.profileOverridden) {
+    return [defaultModelForBackend(opts.backend, opts.profile.id)];
+  }
+  return [opts.configuredModel];
 }
 
 export function formatModelAuditReport(report: ModelAuditReport): string {

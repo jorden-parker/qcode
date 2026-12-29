@@ -7,6 +7,7 @@ import { selectProfile } from "../hardware.ts";
 import { LocalLlmClient } from "../llm/client.ts";
 import type { QCodeConfig } from "../types.ts";
 import { ansi } from "../ui/ansi.ts";
+import { auditLocalModelDir, auditModelForBackend, formatModelAuditReport } from "./model-audit.ts";
 
 export interface LlamaArgsOptions {
   model: string;
@@ -123,7 +124,16 @@ function portFromUrl(urlString: string, fallback: number): number {
 
 export async function runServe(
   config: QCodeConfig,
-  opts: { daemon?: boolean; port?: number; noSpec?: boolean; draftModel?: string; env?: NodeJS.ProcessEnv } = {},
+  opts: {
+    daemon?: boolean;
+    port?: number;
+    noSpec?: boolean;
+    draftModel?: string;
+    skipAudit?: boolean;
+    revision?: string;
+    allowModelCode?: boolean;
+    env?: NodeJS.ProcessEnv;
+  } = {},
 ): Promise<number> {
   assertLocalUrl(config.baseUrl, config.allowRemote);
   const env = opts.env ?? process.env;
@@ -142,6 +152,51 @@ export async function runServe(
     args = spec.args;
     childEnv = spec.env;
   } else if (config.backend === "llama") {
+    if (!opts.skipAudit) {
+      if (fs.existsSync(config.model)) {
+        const localReport = auditLocalModelDir(config.model, {
+          backend: "llama",
+          allowModelCode: opts.allowModelCode,
+        });
+        if (!localReport.ok) {
+          process.stdout.write(`${formatModelAuditReport(localReport)}\n`);
+          process.stderr.write(
+            `${ansi.red("Refusing to start llama-server: local model failed security audit.")}\n`,
+          );
+          return 1;
+        }
+      } else {
+        try {
+          const remoteReport = await auditModelForBackend("llama", config.model, {
+            revision: opts.revision,
+            allowModelCode: opts.allowModelCode,
+          });
+          if (!remoteReport.ok && remoteReport.fileCount > 0) {
+            process.stdout.write(`${formatModelAuditReport(remoteReport)}\n`);
+            process.stderr.write(
+              `${ansi.red("Refusing to start llama-server: model failed pre-flight security audit.")}\n`,
+            );
+            return 1;
+          }
+          if (remoteReport.fileCount === 0) {
+            process.stdout.write(
+              `${ansi.yellow("Warning:")} Offline/unreachable: skipped remote model audit; pass --skip-audit to silence.\n`,
+            );
+          } else if (remoteReport.findings.some((f) => f.severity === "WARN")) {
+            process.stdout.write(`${formatModelAuditReport(remoteReport)}\n`);
+          } else {
+            process.stdout.write(
+              `${ansi.green("Model audit PASS:")} ${config.model}${remoteReport.revision ? ` (rev ${remoteReport.revision.slice(0, 12)})` : ""}\n`,
+            );
+          }
+        } catch {
+          process.stdout.write(
+            `${ansi.yellow("Warning:")} Offline/unreachable: skipped remote model audit; pass --skip-audit to silence.\n`,
+          );
+        }
+      }
+    }
+
     ensurePrivateDir(paths.llamaCacheDir);
     cmd = "llama-server";
     args = buildLlamaServerArgs({

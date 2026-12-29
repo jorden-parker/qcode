@@ -265,10 +265,17 @@ export function loadConfig(
     DEFAULT_BACKEND_URLS[backend];
   const baseUrl = stripTrailingSlash(baseUrlRaw);
 
+  const savedProfileResolved = saved.profile && saved.profile !== "auto" ? saved.profile : undefined;
+  const profileSwitched = Boolean(
+    overrides.profile &&
+      overrides.profile !== "auto" &&
+      savedProfileResolved !== overrides.profile,
+  );
+
   const model =
     overrides.model ??
     env.QCODE_MODEL ??
-    (saved.backend === backend && saved.model ? saved.model : undefined) ??
+    (!profileSwitched && saved.backend === backend && saved.model ? saved.model : undefined) ??
     defaultModelForBackend(backend, profile.id);
 
   const fastModel = overrides.fastModel ?? env.QCODE_FAST_MODEL ?? saved.fastModel;
@@ -290,12 +297,12 @@ export function loadConfig(
   const contextWindow =
     overrides.contextWindow ??
     parseIntEnv(env.QCODE_CONTEXT) ??
-    saved.contextWindow ??
+    (!profileSwitched ? saved.contextWindow : undefined) ??
     profile.contextWindow;
 
   const maxOutputTokens =
     overrides.maxOutputTokens ??
-    saved.maxOutputTokens ??
+    (!profileSwitched ? saved.maxOutputTokens : undefined) ??
     profile.maxOutputTokens;
 
   const apiKey = overrides.apiKey ?? env.QCODE_API_KEY ?? saved.apiKey ?? backend;

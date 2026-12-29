@@ -13,6 +13,7 @@ import {
   parseHfModelRef,
   PINNED_HF_MODELS,
   PINNED_OLLAMA_MODELS,
+  resolveAuditTargets,
   scanJinjaTemplate,
   scanPythonSource,
 } from "../src/runtime/model-audit.ts";
@@ -278,5 +279,60 @@ describe("auditLocalModelDir", () => {
     const pyReport = auditLocalModelDir(badPy);
     expect(pyReport.ok).toBe(false);
     expect(pyReport.findings.some((f) => f.check === "Python scan")).toBe(true);
+  });
+});
+
+describe("resolveAuditTargets", () => {
+  test("matches setup target and draft selection across flags and profiles", () => {
+    const m4 = HARDWARE_PROFILES["m4-48gb"];
+    const m64 = HARDWARE_PROFILES["m-64gb"];
+
+    expect(
+      resolveAuditTargets({
+        backend: "omlx",
+        profile: m4,
+        configuredModel: m4.omlxModel,
+        profileOverridden: true,
+      }),
+    ).toEqual(["mlx-community/Qwen4-35B-A3B-4bit", "RadixArk/Qwen4-35B-A3B-Dflash2"]);
+
+    expect(
+      resolveAuditTargets({
+        backend: "omlx",
+        profile: m4,
+        configuredModel: m4.omlxModel,
+        profileOverridden: true,
+        noSplash: true,
+      }),
+    ).toEqual(["mlx-community/Qwen4-35B-A3B-oQ4e-mtp"]);
+
+    expect(
+      resolveAuditTargets({
+        backend: "omlx",
+        profile: m64,
+        configuredModel: m64.omlxModel,
+        profileOverridden: true,
+        noDraft: true,
+      }),
+    ).toEqual(["mlx-community/Qwen4-35B-A3B-oQ6e-mtp"]);
+
+    expect(
+      resolveAuditTargets({
+        backend: "llama",
+        profile: m4,
+        configuredModel: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M",
+        backendOverridden: true,
+        profileOverridden: true,
+      }),
+    ).toEqual(["ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M"]);
+
+    expect(
+      resolveAuditTargets({
+        backend: "omlx",
+        profile: m4,
+        configuredModel: m4.omlxModel,
+        explicitModel: "org/custom-model",
+      }),
+    ).toEqual(["org/custom-model"]);
   });
 });

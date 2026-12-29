@@ -1,13 +1,13 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInteractiveRepl, runPrintMode } from "./agent/repl.ts";
-import { defaultModelForBackend, isBackendKind, isEffortMode, isPermissionMode, loadConfig, type ConfigOverrides } from "./config.ts";
+import { isBackendKind, isEffortMode, isPermissionMode, loadConfig, type ConfigOverrides } from "./config.ts";
 import { isValidProfileId, selectProfile } from "./hardware.ts";
 import { runBench } from "./runtime/bench.ts";
 import { runClaudeBridge } from "./runtime/claude-bridge.ts";
 import { runDoctor } from "./runtime/doctor.ts";
 import { runInstall, runUninstall } from "./runtime/install.ts";
-import { auditModelForBackend, formatModelAuditReport } from "./runtime/model-audit.ts";
+import { auditModelForBackend, formatModelAuditReport, resolveAuditTargets } from "./runtime/model-audit.ts";
 import { runLogs, runServe, runStop } from "./runtime/server.ts";
 import { runSetup } from "./runtime/setup.ts";
 import { runTune } from "./runtime/tune.ts";
@@ -363,30 +363,27 @@ async function main(): Promise<number> {
       const targetBackend = parsed.overrides.backend ?? config.backend;
       const profile = selectProfile(0, config.profile);
       const explicitTarget = parsed.positionals[0] ?? parsed.overrides.model;
-      const targetModel =
-        explicitTarget ??
-        (parsed.overrides.backend ? defaultModelForBackend(targetBackend, profile.id) : config.model);
       const allowModelCode = Boolean(parsed.allowModelCode || parsed.trustRemoteCode);
-
-      const targetReport = await auditModelForBackend(targetBackend, targetModel, {
-        revision: parsed.revision,
-        allowModelCode,
+      const targets = resolveAuditTargets({
+        backend: targetBackend,
+        profile,
+        configuredModel: config.model,
+        explicitModel: explicitTarget,
+        backendOverridden: Boolean(parsed.overrides.backend),
+        profileOverridden: Boolean(parsed.overrides.profile),
+        noSplash: parsed.noSplash,
+        noDraft: parsed.noDraft,
       });
-      process.stdout.write(`${formatModelAuditReport(targetReport)}\n`);
-      let ok = targetReport.ok;
 
-      if (
-        targetBackend === "omlx" &&
-        !explicitTarget &&
-        !parsed.noSplash &&
-        !parsed.noDraft &&
-        profile.omlxDraftModel
-      ) {
-        const draftReport = await auditModelForBackend("omlx", profile.omlxDraftModel, {
+      let ok = true;
+      for (let idx = 0; idx < targets.length; idx++) {
+        const targetModel = targets[idx]!;
+        const report = await auditModelForBackend(targetBackend, targetModel, {
+          revision: idx === 0 ? parsed.revision : undefined,
           allowModelCode,
         });
-        process.stdout.write(`${formatModelAuditReport(draftReport)}\n`);
-        ok = ok && draftReport.ok;
+        process.stdout.write(`${formatModelAuditReport(report)}\n`);
+        ok = ok && report.ok;
       }
 
       return ok ? 0 : 1;
@@ -396,6 +393,9 @@ async function main(): Promise<number> {
         daemon: parsed.daemon,
         port: parsed.port,
         noSpec: parsed.noSpec,
+        skipAudit: parsed.skipAudit,
+        revision: parsed.revision,
+        allowModelCode: Boolean(parsed.allowModelCode || parsed.trustRemoteCode),
       });
     case "stop":
       return runStop();
